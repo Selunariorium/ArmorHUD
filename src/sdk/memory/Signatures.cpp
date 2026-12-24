@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdint>
 #include <cstring>
 #include <link.h>
+#include <pl/Logger.hpp>
 #include <utility>
 #include <vector>
 
@@ -325,9 +327,11 @@ struct Scan {
                 if (found[id]) {
                     duplicates[id] = true;
                     found[id] = 0;
+                    matches[id] = 2;
                     continue;
                 }
                 found[id] = start + target;
+                matches[id] = 1;
             }
         }
     }
@@ -349,6 +353,8 @@ struct Scan {
     std::vector<std::vector<Pattern>> buckets;
     std::array<std::uintptr_t, SignatureCount> found{};
     std::array<bool, SignatureCount> duplicates{};
+    // 0 = no match, 1 = unique match, 2 = two or more matches.
+    std::array<std::uint8_t, SignatureCount> matches{};
 };
 }
 
@@ -356,6 +362,18 @@ bool resolveAll(std::string_view libraryName) {
     Scan scan(libraryName);
     dl_iterate_phdr(Scan::module, &scan);
     addresses = scan.found;
+    auto& log = pl::log::Logger::getOrCreate("ArmorHUD");
+    const auto label = [&scan](SignatureId id) {
+        const auto count = scan.matches[static_cast<std::size_t>(id)];
+        return count == 0 ? "0" : count == 1 ? "1" : "2+";
+    };
+    log.info("UI signature matches: Finish={}, FlushImages={}, FlushText={}, GetLineLength={}, DrawImage={}, FullClippingRectangle={}",
+        label(SignatureId::MinecraftUIRenderContextFinish),
+        label(SignatureId::MinecraftUIRenderContextFlushImages),
+        label(SignatureId::MinecraftUIRenderContextFlushText),
+        label(SignatureId::MinecraftUIRenderContextGetLineLength),
+        label(SignatureId::MinecraftUIRenderContextDrawImage),
+        label(SignatureId::MinecraftUIRenderContextGetFullClippingRectangle));
     return std::any_of(addresses.begin(), addresses.end(), [](std::uintptr_t address) { return address != 0; });
 }
 
