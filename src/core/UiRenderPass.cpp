@@ -1,5 +1,6 @@
 #include "UiRenderPass.hpp"
 #include "core/memory/Hooks.hpp"
+#include <pl/Logger.hpp>
 #include <bedrocktools/memory/Signatures.hpp>
 #include <array>
 #include <atomic>
@@ -49,28 +50,71 @@ void finish(void* context) {
 }
 
 bool install() {
-    if (finishHook) return true;
-    const auto target = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftUIRenderContextFinish);
-    if (!target) return false;
+    auto& log = pl::log::Logger::getOrCreate("ArmorHUD");
+    if (finishHook) {
+        log.info("Render-hook diagnostic: finish hook was already installed");
+        return true;
+    }
+
+    const auto target = bedrocktools::memory::resolve(
+        bedrocktools::memory::SignatureId::MinecraftUIRenderContextFinish);
+    if (!target) {
+        log.error("Render-hook diagnostic: MinecraftUIRenderContextFinish signature NOT FOUND");
+        return false;
+    }
+    log.info("Render-hook diagnostic: MinecraftUIRenderContextFinish signature found");
+
     finishHook = bedrocktools::hooks::install(reinterpret_cast<void*>(target),
         reinterpret_cast<void*>(finish), reinterpret_cast<void**>(&finishOriginal));
-    if (!finishHook) return false;
-    const auto text = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftUIRenderContextDrawText);
-    if (text) textHook = bedrocktools::hooks::install(reinterpret_cast<void*>(text),
-        reinterpret_cast<void*>(drawText), reinterpret_cast<void**>(&drawTextOriginal));
+    if (!finishHook) {
+        log.error("Render-hook diagnostic: finish hook installation FAILED (signature was found)");
+        return false;
+    }
+    log.info("Render-hook diagnostic: finish hook installation succeeded");
+
+    const auto text = bedrocktools::memory::resolve(
+        bedrocktools::memory::SignatureId::MinecraftUIRenderContextDrawText);
+    if (!text) {
+        log.info("Render-hook diagnostic: DrawText signature not found; continuing without font capture");
+    } else {
+        textHook = bedrocktools::hooks::install(reinterpret_cast<void*>(text),
+            reinterpret_cast<void*>(drawText), reinterpret_cast<void**>(&drawTextOriginal));
+        if (textHook) {
+            log.info("Render-hook diagnostic: DrawText hook installation succeeded");
+        } else {
+            log.error("Render-hook diagnostic: DrawText hook installation failed; finish hook remains active");
+        }
+    }
     return true;
 }
 
 }
 
 bool subscribe(Callback callback) {
-    if (!callback) return false;
+    auto& log = pl::log::Logger::getOrCreate("ArmorHUD");
+    if (!callback) {
+        log.error("Render-hook diagnostic: subscribe received a null callback");
+        return false;
+    }
     std::lock_guard lock(registrationMutex);
     const auto count = callbackCount.load(std::memory_order_relaxed);
-    for (std::size_t index = 0; index < count; ++index) if (callbacks[index] == callback) return true;
-    if (count == callbacks.size() || !install()) return false;
+    for (std::size_t index = 0; index < count; ++index) {
+        if (callbacks[index] == callback) {
+            log.info("Render-hook diagnostic: callback was already subscribed");
+            return true;
+        }
+    }
+    if (count == callbacks.size()) {
+        log.error("Render-hook diagnostic: callback capacity is full");
+        return false;
+    }
+    if (!install()) {
+        log.error("Render-hook diagnostic: subscribe failed because render-hook installation failed");
+        return false;
+    }
     callbacks[count] = callback;
     callbackCount.store(count + 1, std::memory_order_release);
+    log.info("Render-hook diagnostic: callback subscription succeeded");
     return true;
 }
 
