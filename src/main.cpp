@@ -83,6 +83,7 @@ private:
     static void onFrame() {
         auto& hud = instance().m_hud;
         if (hud.enabled) hud.onFrame();
+        bedrocktools::core::uirender::endFrame();
     }
 
     void install() {
