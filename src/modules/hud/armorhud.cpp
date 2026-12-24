@@ -11,8 +11,10 @@
 #include <bedrocktools/sdk/Offsets.hpp>
 #include <bedrocktools/sdk/input/EntityStorage.hpp>
 #include <pl/ModMenuConfig.hpp>
+#include <pl/Logger.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -120,6 +122,11 @@ NbtTreeFindFn nbtTreeFind = nullptr;
 ItemStackBaseGetRawNameIdFn itemStackBaseGetRawNameId = nullptr;
 ItemRendererRenderGuiItemNewFn itemRendererRenderGuiItemNew = nullptr;
 ArmorHudModule* moduleInstance = nullptr;
+std::atomic_bool renderPassMatchedLogged{false};
+std::atomic_bool renderPassMismatchLogged{false};
+std::atomic_bool renderSkipLogged{false};
+std::atomic_bool noPlayerLogged{false};
+std::atomic_bool notDrawableLogged{false};
 
 constexpr std::array<const char*, SlotCount> HudElementIds{
     "armorhud.helmet",
@@ -513,7 +520,17 @@ std::uint32_t parseColor(const std::string& value) {
 void renderPass(void* context, void*) {
     if (!moduleInstance || !moduleInstance->enabled || !context) return;
     auto* client = bedrocktools::sdk::field<void*>(context, bedrocktools::sdk::offsets::MinecraftUIRenderContext::mClient);
-    if (client && client == bedrocktools::core::gamehooks::clientInstance()) moduleInstance->renderNative(context, client);
+    auto* activeClient = bedrocktools::core::gamehooks::clientInstance();
+    auto& log = pl::log::Logger::getOrCreate("ArmorHUD");
+    if (client && client == activeClient) {
+        if (!renderPassMatchedLogged.exchange(true)) {
+            log.info("Diagnostic: UI render callback reached and client matched");
+        }
+        moduleInstance->renderNative(context, client);
+    } else if (!renderPassMismatchLogged.exchange(true)) {
+        log.error("Diagnostic: UI render callback reached but client did not match (context client present={}, active client present={})",
+                  client != nullptr, activeClient != nullptr);
+    }
 }
 
 }
@@ -537,7 +554,14 @@ void ArmorHudModule::onInit() {
     itemRendererRenderGuiItemNew = reinterpret_cast<ItemRendererRenderGuiItemNewFn>(
         bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::ItemRendererRenderGuiItemNew));
 
-    bedrocktools::core::uirender::subscribe(renderPass);
+    auto& log = pl::log::Logger::getOrCreate("ArmorHUD");
+    log.info("Diagnostic signatures: BaseActorRenderContextCtor={}, ItemRendererRenderGuiItemNew={}, ClientInstanceGetLocalPlayer={}, MinecraftUIRenderContextGetFullClippingRectangle={}",
+             baseActorRenderContextCtor != nullptr, itemRendererRenderGuiItemNew != nullptr,
+             bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::ClientInstanceGetLocalPlayer) != 0,
+             bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftUIRenderContextGetFullClippingRectangle) != 0);
+    const bool subscribed = bedrocktools::core::uirender::subscribe(renderPass);
+    if (subscribed) log.info("Diagnostic: UI render callback subscription succeeded");
+    else log.error("Diagnostic: UI render callback subscription FAILED");
 }
 
 void ArmorHudModule::onMenuRegistered() {
@@ -780,12 +804,21 @@ void ArmorHudModule::submitEditorElements(const ConfigSnapshot& config) {
 
 void ArmorHudModule::renderNative(void* context, void* client) {
     if (!context || !client || !baseActorRenderContextCtor || !itemRendererRenderGuiItemNew) {
+        if (!renderSkipLogged.exchange(true)) {
+            pl::log::Logger::getOrCreate("ArmorHUD").error(
+                "Diagnostic: HUD draw skipped; context={}, client={}, BaseActorRenderContextCtor={}, ItemRendererRenderGuiItemNew={}",
+                context != nullptr, client != nullptr, baseActorRenderContextCtor != nullptr,
+                itemRendererRenderGuiItemNew != nullptr);
+        }
         clearRuntime();
         return;
     }
 
     void* localPlayer = getLocalPlayer(client);
     if (!localPlayer) {
+        if (!noPlayerLogged.exchange(true)) {
+            pl::log::Logger::getOrCreate("ArmorHUD").error("Diagnostic: HUD draw skipped; local player lookup returned null");
+        }
         clearRuntime();
         return;
     }
@@ -815,6 +848,11 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     const float uiWidth = full.x1 - full.x0;
     const float uiHeight = full.y1 - full.y0;
     const bool drawable = canRender && itemRenderer && surface.width > 0.0f && surface.height > 0.0f;
+    if (!drawable && !notDrawableLogged.exchange(true)) {
+        pl::log::Logger::getOrCreate("ArmorHUD").error(
+            "Diagnostic: HUD context is not drawable; clipping rectangle valid={}, item renderer present={}, surface size valid={}",
+            canRender, itemRenderer != nullptr, surface.width > 0.0f && surface.height > 0.0f);
+    }
 
     std::array<bool, SlotCount> present{};
     std::array<bool, SlotCount> visible{};
