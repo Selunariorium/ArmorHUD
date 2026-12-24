@@ -1,3 +1,6 @@
+#include <cstdio>
+#include <fcntl.h>
+#include <unistd.h>
 #include <bedrocktools/memory/Signatures.hpp>
 
 #include <algorithm>
@@ -307,8 +310,7 @@ struct Scan {
         }
     }
 
-    void segment(std::uintptr_t start, std::size_t size) {
-        const auto* bytes = reinterpret_cast<const std::uint8_t*>(start);
+    void segment(const std::uint8_t* bytes, std::uintptr_t start, std::size_t size) {
         const auto alignment = (instructionSize - start % instructionSize) % instructionSize;
         for (std::size_t offset = alignment; offset + instructionSize <= size; offset += instructionSize) {
             std::uint32_t word;
@@ -336,6 +338,35 @@ struct Scan {
         }
     }
 
+    // Works for extracted libraries and for ones mapped straight out of an APK.
+    static std::vector<std::uint8_t> readFromDisk(std::uintptr_t address, std::size_t size) {
+        std::vector<std::uint8_t> data;
+        std::FILE* maps = std::fopen("/proc/self/maps", "r");
+        if (!maps) return data;
+        char line[1024];
+        while (std::fgets(line, sizeof(line), maps)) {
+            unsigned long long begin = 0, end = 0, offset = 0;
+            char path[768]{};
+            if (std::sscanf(line, "%llx-%llx %*s %llx %*s %*s %767[^\n]", &begin, &end, &offset, path) != 4) continue;
+            if (address < begin || address >= end || path[0] != '/') continue;
+            const int file = open(path, O_RDONLY | O_CLOEXEC);
+            if (file < 0) break;
+            data.resize(size);
+            const auto base = static_cast<off64_t>(offset + (address - begin));
+            std::size_t done = 0;
+            while (done < size) {
+                const auto got = pread64(file, data.data() + done, size - done, base + static_cast<off64_t>(done));
+                if (got <= 0) break;
+                done += static_cast<std::size_t>(got);
+            }
+            close(file);
+            if (done != size) data.clear();
+            break;
+        }
+        std::fclose(maps);
+        return data;
+    }
+
     static int module(dl_phdr_info* info, std::size_t, void* data) {
         auto& scan = *static_cast<Scan*>(data);
         const std::string_view path = info->dlpi_name ? info->dlpi_name : "";
@@ -344,7 +375,11 @@ struct Scan {
         for (ElfW(Half) index = 0; index < info->dlpi_phnum; ++index) {
             const auto& header = info->dlpi_phdr[index];
             if (header.p_type != PT_LOAD || (header.p_flags & (PF_X | PF_R)) != (PF_X | PF_R)) continue;
-            scan.segment(info->dlpi_addr + header.p_vaddr, header.p_filesz);
+            const auto start = static_cast<std::uintptr_t>(info->dlpi_addr + header.p_vaddr);
+            // Scan the file on disk: other mods' inline hooks rewrite prologues in memory.
+            const auto pristine = readFromDisk(start, header.p_filesz);
+            const auto* bytes = pristine.empty() ? reinterpret_cast<const std::uint8_t*>(start) : pristine.data();
+            scan.segment(bytes, start, header.p_filesz);
         }
         return 1;
     }

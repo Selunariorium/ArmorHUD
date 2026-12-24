@@ -133,7 +133,7 @@ private:
     bool m_armorRight = true;
     bool m_mainhandRight = true;
     bool m_offhandRight = false;
-    float m_hotbarHalfWidth = 95.0f;
+    float m_hotbarHalfWidth = 105.0f;
     float m_layoutTextSize = 6.0f;
     float m_gridSize = 16.0f;
     float m_gridGap = 4.0f;

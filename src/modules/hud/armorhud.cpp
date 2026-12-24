@@ -392,17 +392,19 @@ Color steppedColor(int percentage) {
     return {0.2f * static_cast<float>(10 - step), 1.0f, 0.0f, 1.0f};
 }
 
-// Red "!" badge at the icon's top-right that hops once every 3 seconds.
+// Red rounded badge with a white "!", overlapping the cell's top-right corner.
 void drawLowDurabilityBadge(void* context, float x, float y, float icon) {
-    const auto now = std::chrono::steady_clock::now().time_since_epoch();
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now).count() % 3000;
-    const float hop = ms < 1000 ? std::fabs(std::sin(static_cast<float>(ms) * 0.0062831853f)) : 0.0f;
-    const float px = icon / 16.0f;
-    const float left = x + icon - 3.0f * px;
-    const float top = y - px - 2.0f * px * hop;
-    fillRectangle(context, left, top, 4.0f * px, 8.0f * px, {0.0f, 0.0f, 0.0f, 0.8f});
-    fillRectangle(context, left + px, top + px, 2.0f * px, 4.0f * px, {1.0f, 0.15f, 0.15f, 1.0f});
-    fillRectangle(context, left + px, top + 6.0f * px, 2.0f * px, px, {1.0f, 0.15f, 0.15f, 1.0f});
+    const float px = icon / VanillaItemSize;
+    const float left = x + 9.0f * px;
+    const float top = y + (badgeOffset() - 1.0f) * px;
+    const Color rim{0.55f, 0.05f, 0.05f, 1.0f};
+    const Color red{0.9f, 0.15f, 0.15f, 1.0f};
+    const Color white{1.0f, 1.0f, 1.0f, 1.0f};
+    fillRectangle(context, left + px, top, 5.0f * px, 7.0f * px, rim);
+    fillRectangle(context, left, top + px, 7.0f * px, 5.0f * px, rim);
+    fillRectangle(context, left + px, top + px, 5.0f * px, 5.0f * px, red);
+    fillRectangle(context, left + 3.0f * px, top + 1.5f * px, px, 2.5f * px, white);
+    fillRectangle(context, left + 3.0f * px, top + 4.5f * px, px, px, white);
 }
 
 // Hotbar-relative layouts, all in UI (GUI-scaled) units.
@@ -415,7 +417,7 @@ std::vector<Placed> anchoredLayout(const Config& config, const RectangleArea& fu
     const float rightEdge = center + config.hotbarHalfWidth;
     constexpr float Icon = 16.0f;
     constexpr float Cell = 20.0f;
-    constexpr float Gap = 3.0f;
+    constexpr float Gap = 4.0f;
 
     // Adds cells outward from the hotbar. reverse keeps helmet..boots reading left to right.
     auto row = [&](bool right, float& used, std::initializer_list<std::size_t> slots) {
@@ -630,7 +632,6 @@ void ArmorHudModule::onMenuRegistered() {
     toggle("m_offhandRight", "Offhand Right of Hotbar", "equipment", "layout", false);
     slider("m_hotbarHalfWidth", "Hotbar Half Width", "equipment", "layout", "80", "200");
     slider("m_layoutTextSize", "Hotbar Text Size", "equipment", "layout", "4", "16");
-    toggle("m_hideEmpty", "Hide Empty Slots", "equipment", "layout", false);
     toggle("m_packTextures", "Dimz Pack Textures (Hotbar)", "equipment", "layout", true);
     toggle("m_stackCount", "Item Count", "equipment", "layout", true);
 
@@ -857,15 +858,26 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     std::array<bool, SlotCount> present{};
     std::array<bool, SlotCount> visible{};
     for (std::size_t i = 0; i < SlotCount; ++i) {
-        present[i] = getStackItem(stacks[i]) != nullptr;
-        visible[i] = config.slots[i].enabled && (present[i] || !config.hideEmpty);
+        // An emptied slot can keep its item pointer with a count of zero.
+        present[i] = getStackItem(stacks[i]) != nullptr &&
+            *reinterpret_cast<const std::uint8_t*>(static_cast<const std::byte*>(stacks[i]) +
+                bedrocktools::sdk::offsets::Inventory::ItemStackCount) > 0;
+        visible[i] = config.slots[i].enabled && present[i];
     }
 
     std::vector<Placed> placed;
     if (drawable && config.layout == LayoutFree) {
+        // Equipped items fill the saved positions in order, so gaps close up.
+        std::size_t next = 0;
         for (std::size_t i = 0; i < SlotCount; ++i) {
-            const SlotConfig& slot = config.slots[i];
+            SlotConfig slot = config.slots[i];
             if (!visible[i] || slot.size <= 0.0f) continue;
+            while (next < SlotCount && !config.slots[next].enabled) ++next;
+            if (next < SlotCount) {
+                slot.x = config.slots[next].x;
+                slot.y = config.slots[next].y;
+                ++next;
+            }
             const float x = full.x0 + slot.x * uiWidth / surface.width;
             const float y = full.y0 + slot.y * uiHeight / surface.height;
             const float icon = std::max(1.0f, std::min(slot.size * uiWidth / surface.width,
@@ -917,15 +929,23 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         }
         if (renderedBackground) flushImages(context);
 
+        TexturePtr startCap = getTexture(context, ResourceLocation("textures/ui/hotbar_start_cap"));
+        TexturePtr endCap = getTexture(context, ResourceLocation("textures/ui/hotbar_end_cap"));
         bool capped = false;
+        auto drawCap = [&](const TexturePtr& texture, float x, float y, float unit) {
+            if (texture.clientTexture) {
+                drawImage(context, texture.getClientTexture(), {x, y}, {unit, HotbarCellHeight * unit});
+            } else {
+                fillRectangle(context, x, y, unit, HotbarCellHeight * unit, {0.0f, 0.0f, 0.0f, 1.0f});
+            }
+            capped = true;
+        };
         for (const Placed& p : placed) {
             const float unit = p.icon / VanillaItemSize;
             const float top = p.y - HotbarItemInsetY * unit;
             const float left = p.x - HotbarItemInsetX * unit;
-            const Color edge{0.0f, 0.0f, 0.0f, 1.0f};
-            if (p.capLeft) fillRectangle(context, left - unit, top, unit, HotbarCellHeight * unit, edge);
-            if (p.capRight) fillRectangle(context, left + HotbarCellWidth * unit, top, unit, HotbarCellHeight * unit, edge);
-            capped = capped || p.capLeft || p.capRight;
+            if (p.capLeft) drawCap(startCap, left - unit, top, unit);
+            if (p.capRight) drawCap(endCap, left + HotbarCellWidth * unit, top, unit);
         }
         if (capped) flushImages(context);
     }
@@ -1015,8 +1035,8 @@ void ArmorHudModule::renderNative(void* context, void* client) {
 
         if (config.durabilityStyle == StyleBar) {
             if (damage > 0) {
-                fillRectangle(context, p.x + 2.0f * unit, p.y + 12.0f * unit, 13.0f * unit, 2.0f * unit, {0.0f, 0.0f, 0.0f, 1.0f});
-                fillRectangle(context, p.x + 2.0f * unit, p.y + 12.0f * unit, 12.0f * unit * ratio, unit, durabilityColor(ratio));
+                fillRectangle(context, p.x + 2.0f * unit, p.y + 13.0f * unit, 13.0f * unit, 2.0f * unit, {0.0f, 0.0f, 0.0f, 1.0f});
+                fillRectangle(context, p.x + 2.0f * unit, p.y + 13.0f * unit, 12.0f * unit * ratio, unit, durabilityColor(ratio));
                 filled = true;
             }
             continue;
@@ -1130,12 +1150,6 @@ void ArmorHudModule::loadConfig(const nlohmann::json& j) {
     }
     if (j.contains("m_durabilityTextGap")) m_durabilityTextGap = std::clamp(j["m_durabilityTextGap"].get<float>(), 0.0f, 100.0f);
     if (j.contains("m_textColor")) m_textColor = j["m_textColor"].get<std::string>();
-    // A config saved before layouts existed keeps its old look.
-    if (!j.contains("m_layout") && j.contains("hudHelmetPosX")) {
-        m_layout = LayoutFree;
-        m_durabilityStyle = StyleDetailed;
-        m_hideEmpty = true;
-    }
     if (j.contains("m_layout")) m_layout = parseChoice(j["m_layout"], m_layout, LayoutSides);
     if (j.contains("m_durabilityStyle")) m_durabilityStyle = parseChoice(j["m_durabilityStyle"], m_durabilityStyle, StyleDetailed);
     if (j.contains("m_hideEmpty")) m_hideEmpty = j["m_hideEmpty"].get<bool>();
@@ -1147,6 +1161,16 @@ void ArmorHudModule::loadConfig(const nlohmann::json& j) {
     if (j.contains("m_offhandRight")) m_offhandRight = j["m_offhandRight"].get<bool>();
     if (j.contains("m_hotbarHalfWidth")) m_hotbarHalfWidth = std::clamp(j["m_hotbarHalfWidth"].get<float>(), 80.0f, 200.0f);
     if (j.contains("m_layoutTextSize")) m_layoutTextSize = std::clamp(j["m_layoutTextSize"].get<float>(), 4.0f, 16.0f);
+    // One-time reset of older saves to the hotbar look. 105 leaves a 4-unit gap past the touch "..." button.
+    if (j.value("m_uiVersion", 0) < 3) {
+        m_layout = LayoutHotbar;
+        m_durabilityStyle = StyleBar;
+        m_hotbarHalfWidth = 105.0f;
+        m_hotbarBackground = true;
+        m_armorRight = true;
+        m_mainhandRight = true;
+        m_offhandRight = false;
+    }
     if (j.contains("m_gridSize")) m_gridSize = std::clamp(j["m_gridSize"].get<float>(), 1.0f, 100.0f);
     if (j.contains("m_gridGap")) m_gridGap = std::clamp(j["m_gridGap"].get<float>(), 0.0f, 100.0f);
     if (j.contains("m_snapThreshold")) m_snapThreshold = std::clamp(j["m_snapThreshold"].get<float>(), 1.0f, 100.0f);
@@ -1196,6 +1220,7 @@ void ArmorHudModule::saveConfig(nlohmann::json& j) {
     j["m_mainhandSize"] = m_mainhandSize;
 
     j["m_hotbarBackground"] = m_hotbarBackground;
+    j["m_uiVersion"] = 3;
     j["m_showDamage"] = m_showDamage;
     j["m_showRemaining"] = m_showRemaining;
     j["m_showMaxDurability"] = m_showMaxDurability;
