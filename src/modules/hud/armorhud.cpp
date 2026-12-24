@@ -21,7 +21,6 @@
 #include <optional>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -37,7 +36,9 @@ constexpr float VanillaItemSize = 16.0f;
 constexpr float HotbarCellWidth = 20.0f;
 constexpr float HotbarCellHeight = 22.0f;
 constexpr float HotbarItemInsetX = 2.0f;
-constexpr float HotbarItemInsetY = 3.0f;
+// Measured against the vanilla hotbar (1600x720 touch screenshot, 3 px per UI unit).
+constexpr float HotbarItemInsetY = 2.25f;
+constexpr float VanillaCountTextSize = 8.0f;
 constexpr const char* HotbarTexturePath = "textures/ui/hotbar_1";
 
 struct RectangleArea {
@@ -407,33 +408,6 @@ void drawEmptyGlyph(void* context, std::size_t slot, float x, float y, float ico
     }
 }
 
-// Loaded at runtime from the installed Dimz resource pack. Nothing is bundled here.
-const std::string PackRoot = "textures/ui/dimz_armor_hud/";
-constexpr std::array<const char*, SlotCount> PackSlotNames{"head", "chest", "legs", "feet", "offhand", "mainhand"};
-
-// The game can hand back its magenta placeholder, not null, for a texture it cannot load.
-// Compare against a path that never exists so callers can fall back to vanilla or native drawing.
-bool isMissingTexture(void* context, const TexturePtr& texture) {
-    if (!texture.clientTexture) return true;
-    const TexturePtr probe = getTexture(context, ResourceLocation("textures/ui/armorhud_missing_probe"));
-    if (!probe.clientTexture) return false;
-    return texture.clientTexture == probe.clientTexture ||
-           std::memcmp(texture.getClientTexture().storage, probe.getClientTexture().storage,
-                       sizeof(ClientTexture::storage)) == 0;
-}
-
-bool drawPackImage(void* context, const std::string& name, const UiVec2& position, const UiVec2& size) {
-    TexturePtr texture = getTexture(context, ResourceLocation(PackRoot + name));
-    const bool missing = isMissingTexture(context, texture);
-    static std::atomic_bool logged{false};
-    if (!logged.exchange(true)) {
-        pl::log::Logger::getOrCreate("ArmorHUD").info("Diagnostic: pack texture {} missing={}", name, missing);
-    }
-    if (missing) return false;
-    drawImage(context, texture.getClientTexture(), position, size);
-    return true;
-}
-
 float easeOutElastic(float t) {
     if (t <= 0.0f) return 0.0f;
     if (t >= 1.0f) return 1.0f;
@@ -699,7 +673,6 @@ void ArmorHudModule::onMenuRegistered() {
     toggle("m_offhandRight", "Offhand Right of Hotbar", "equipment", "layout", false);
     slider("m_hotbarHalfWidth", "Hotbar Half Width", "equipment", "layout", "80", "200");
     slider("m_layoutTextSize", "Hotbar Text Size", "equipment", "layout", "4", "16");
-    toggle("m_packTextures", "Dimz Pack Textures (Hotbar)", "equipment", "layout", true);
     toggle("m_stackCount", "Item Count", "equipment", "layout", true);
 
     section("visible_items", "Visible Items", "equipment");
@@ -830,7 +803,6 @@ ArmorHudModule::ConfigSnapshot ArmorHudModule::snapshotConfig() const {
         m_hideEmpty,
         m_lowDurabilityIcon,
         m_stackCount,
-        m_packTextures,
         m_armorRight,
         m_mainhandRight,
         m_offhandRight,
@@ -956,32 +928,7 @@ void ArmorHudModule::renderNative(void* context, void* client, void* font) {
         placed = anchoredLayout(config, full, visible);
     }
 
-    const bool usePack = config.packTextures && config.layout == LayoutHotbar;
-    bool packDrawn = false;
-    if (usePack && config.hotbarBackground) {
-        // One joined panel per group, sized to the number of visible cells.
-        for (std::size_t i = 0; i < placed.size(); ++i) {
-            if (!placed[i].capLeft) continue;
-            const Placed& first = placed[i];
-            const float unit = first.icon / VanillaItemSize;
-            float lastX = first.x;
-            // A group is contiguous in placed, running outward from the hotbar.
-            for (std::size_t j = 0; j < placed.size(); ++j) {
-                const bool sameGroup = (placed[j].slot < Offhand) == (first.slot < Offhand) &&
-                                       (first.slot < Offhand || placed[j].slot == first.slot);
-                if (sameGroup) lastX = std::max(lastX, placed[j].x);
-            }
-            const float width = lastX - first.x + 22.0f * unit;
-            const int cells = static_cast<int>(std::lround((width / unit - 2.0f) / 20.0f));
-            const std::string name = first.slot < Offhand
-                ? "background/armor_" + std::to_string(std::clamp(cells, 1, 4))
-                : std::string("background/") + PackSlotNames[first.slot];
-            packDrawn |= drawPackImage(context, name, {first.x - 3.0f * unit, first.y - 3.0f * unit},
-                                       {width, 22.0f * unit});
-        }
-        if (packDrawn) flushImages(context);
-    }
-    if (!packDrawn && !placed.empty()) {
+    if (!placed.empty()) {
         TexturePtr hotbarTexture = getTexture(context, ResourceLocation(HotbarTexturePath));
         bool renderedBackground = false;
         for (const Placed& p : placed) {
@@ -1048,13 +995,8 @@ void ArmorHudModule::renderNative(void* context, void* client, void* font) {
     for (const Placed& p : placed) {
         const float unit = p.icon / VanillaItemSize;
         if (!present[p.slot]) {
-            if (usePack && drawPackImage(context, std::string("empty/") + PackSlotNames[p.slot],
-                                         {p.x, p.y}, {p.icon, p.icon})) {
-                flushImages(context, 0.7f);
-            } else {
-                drawEmptyGlyph(context, p.slot, p.x, p.y, p.icon);
-                filled = true;
-            }
+            drawEmptyGlyph(context, p.slot, p.x, p.y, p.icon);
+            filled = true;
             continue;
         }
 
@@ -1071,7 +1013,9 @@ void ArmorHudModule::renderNative(void* context, void* client, void* font) {
             const unsigned int count = *reinterpret_cast<const std::uint8_t*>(
                 static_cast<const std::byte*>(stack) + bedrocktools::sdk::offsets::Inventory::ItemStackCount);
             if (count > 1 && count <= 99) {
-                addLabel(p.x + p.icon + unit, p.y + p.icon, -1.0f, 0xFFFFFFFFu, std::to_string(count));
+                // Vanilla count: full font size, right-aligned inside the icon.
+                labels.push_back({p.x + p.icon, p.y + p.icon + 0.75f * unit, -1.0f,
+                                  VanillaCountTextSize * unit, 0xFFFFFFFFu, std::to_string(count)});
             }
         }
 
@@ -1082,14 +1026,8 @@ void ArmorHudModule::renderNative(void* context, void* client, void* font) {
         const float ratio = static_cast<float>(remaining) / static_cast<float>(maxDamage);
 
         if (config.lowDurabilityIcon && ratio <= LowDurabilityRatio) {
-            if (usePack && drawPackImage(context, "icon/low_durability",
-                                         {p.x + 10.5f * unit, p.y + badgeOffset() * unit},
-                                         {7.0f * unit, 7.0f * unit})) {
-                flushImages(context, 0.8f);
-            } else {
-                drawLowDurabilityBadge(context, p.x, p.y, p.icon);
-                filled = true;
-            }
+            drawLowDurabilityBadge(context, p.x, p.y, p.icon);
+            filled = true;
         }
 
         if (config.durabilityStyle == StyleBar) {
@@ -1198,7 +1136,6 @@ void ArmorHudModule::loadConfig(const nlohmann::json& j) {
     if (j.contains("m_durabilityStyle")) m_durabilityStyle = parseChoice(j["m_durabilityStyle"], m_durabilityStyle, StyleDetailed);
     if (j.contains("m_hideEmpty")) m_hideEmpty = j["m_hideEmpty"].get<bool>();
     if (j.contains("m_lowDurabilityIcon")) m_lowDurabilityIcon = j["m_lowDurabilityIcon"].get<bool>();
-    if (j.contains("m_packTextures")) m_packTextures = j["m_packTextures"].get<bool>();
     if (j.contains("m_stackCount")) m_stackCount = j["m_stackCount"].get<bool>();
     if (j.contains("m_armorRight")) m_armorRight = j["m_armorRight"].get<bool>();
     if (j.contains("m_mainhandRight")) m_mainhandRight = j["m_mainhandRight"].get<bool>();
@@ -1280,7 +1217,6 @@ void ArmorHudModule::saveConfig(nlohmann::json& j) {
     j["m_hideEmpty"] = m_hideEmpty;
     j["m_lowDurabilityIcon"] = m_lowDurabilityIcon;
     j["m_stackCount"] = m_stackCount;
-    j["m_packTextures"] = m_packTextures;
     j["m_armorRight"] = m_armorRight;
     j["m_mainhandRight"] = m_mainhandRight;
     j["m_offhandRight"] = m_offhandRight;

@@ -61,7 +61,6 @@ private:
         bool hideEmpty;
         bool lowDurabilityIcon;
         bool stackCount;
-        bool packTextures;
         bool armorRight;
         bool mainhandRight;
         bool offhandRight;
@@ -128,7 +127,6 @@ private:
     bool m_hideEmpty = false;
     bool m_lowDurabilityIcon = true;
     bool m_stackCount = true;
-    bool m_packTextures = true;
     bool m_armorRight = true;
     bool m_mainhandRight = true;
     bool m_offhandRight = false;

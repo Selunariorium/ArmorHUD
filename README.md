@@ -13,4 +13,3 @@ Needs CMake 3.22+, Ninja, PowerShell and NDK 28.2.13676358, with `ANDROID_HOME` 
 ## Use
 Import the `.levipack` into LeviLauncher and switch ArmorHUD on in the mod menu.
 Turn off BedrockTools' ArmorHUD if both are installed.
-Dimz textures load from your installed Dimz resource pack; none are included.
