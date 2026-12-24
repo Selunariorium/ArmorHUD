@@ -577,7 +577,7 @@ void renderPass(void* context, void* font) {
 }
 
 ArmorHudModule::ArmorHudModule()
-    : Module("ArmorHUD", "Displays armor, offhand, and main-hand items with configurable durability information.") {
+    : Module("ArmorHUD", "v" ARMORHUD_VERSION ": Displays armor, offhand, and main-hand items with configurable durability information.") {
     moduleInstance = this;
     masterEnabled = true;
     enabled = true;
@@ -598,6 +598,7 @@ void ArmorHudModule::onInit() {
         bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::ItemRendererRenderGuiItemNew));
 
     auto& log = pl::log::Logger::getOrCreate("ArmorHUD");
+    log.info("ArmorHUD build {}", ARMORHUD_VERSION);
     log.info("Diagnostic signatures: BaseActorRenderContextCtor={}, ItemRendererRenderGuiItemNew={}, ClientInstanceGetLocalPlayer={}, MinecraftUIRenderContextGetFullClippingRectangle={}",
              baseActorRenderContextCtor != nullptr, itemRendererRenderGuiItemNew != nullptr,
              bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::ClientInstanceGetLocalPlayer) != 0,

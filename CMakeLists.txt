@@ -9,7 +9,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(MOD_ID "armorhud" CACHE STRING "LeviLauncher mod package directory name")
 set(MOD_NAME "ArmorHUD" CACHE STRING "LeviLauncher mod display name")
 set(MOD_AUTHOR "you" CACHE STRING "LeviLauncher mod author")
-set(MOD_VERSION "0.1.0" CACHE STRING "LeviLauncher mod version")
+set(MOD_VERSION "0.2.0" CACHE STRING "LeviLauncher mod version")
 set(MOD_LIBRARY_NAME "armorhud" CACHE STRING "Native library name without lib prefix or .so suffix")
 set(MOD_MINECRAFT_VERSIONS "[\"1.26.*\"]" CACHE STRING "Raw JSON array for manifest minecraft_versions")
 
@@ -41,7 +41,8 @@ add_library(${MOD_LIBRARY_NAME} SHARED
     src/sdk/memory/Signatures.cpp)
 
 target_include_directories(${MOD_LIBRARY_NAME} PRIVATE src include)
-target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE ENTT_PACKED_PAGE=128 ENTT_SPARSE_PAGE=2048)
+target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE ENTT_PACKED_PAGE=128 ENTT_SPARSE_PAGE=2048
+    ARMORHUD_VERSION="${MOD_VERSION}")
 target_compile_options(${MOD_LIBRARY_NAME} PRIVATE -fexceptions -fno-rtti -fvisibility=hidden -fvisibility-inlines-hidden)
 target_link_options(${MOD_LIBRARY_NAME} PRIVATE -Wl,-z,max-page-size=16384)
 
