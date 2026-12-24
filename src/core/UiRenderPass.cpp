@@ -35,6 +35,15 @@ std::atomic<void*> lastFont{nullptr};
 std::atomic<std::int64_t> menuSeenAt{0};
 constexpr std::int64_t MenuHoldMs = 250;
 
+// One HUD draw per hud_screen render: translucent textures darken when composited twice.
+// Until hud_screen has been seen, every finish draws, so a name mismatch cannot hide the HUD.
+std::atomic_bool hudScreenSeen{false};
+thread_local bool hudPending = false;
+std::atomic_uint32_t hudRenders{0};
+std::atomic_uint32_t finishCalls{0};
+std::atomic_uint32_t hudDraws{0};
+constexpr std::uint32_t ReportAfterRenders = 600;
+
 std::int64_t nowMs() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
@@ -64,6 +73,15 @@ void screenRender(void* view, void* context) {
     const std::string name = reader.read(view);
     if (!name.empty()) {
         const bool menu = isMenuScreen(name);
+        if (name == "hud_screen") {
+            hudScreenSeen.store(true, std::memory_order_relaxed);
+            hudPending = true;
+            if (hudRenders.fetch_add(1, std::memory_order_relaxed) + 1 == ReportAfterRenders) {
+                pl::log::Logger::getOrCreate("ArmorHUD").info(
+                    "Draw diagnostic: hud renders={}, finish calls={}, HUD draws={}", ReportAfterRenders,
+                    finishCalls.load(std::memory_order_relaxed), hudDraws.load(std::memory_order_relaxed));
+            }
+        }
         if (menu) menuSeenAt.store(nowMs(), std::memory_order_relaxed);
         if (seen.insert(name).second) {
             pl::log::Logger::getOrCreate("ArmorHUD").info("Screen seen: {} (hides HUD: {})", name, menu);
@@ -89,7 +107,11 @@ void drawText(void* context, void* font, const void* rect, std::string&& text,
 }
 
 void finish(void* context) {
-    if (!drawing && context && !hudBlocked()) {
+    const bool eligible = !drawing && context && !hudBlocked();
+    if (eligible) finishCalls.fetch_add(1, std::memory_order_relaxed);
+    if (eligible && (hudPending || !hudScreenSeen.load(std::memory_order_relaxed))) {
+        hudPending = false;
+        hudDraws.fetch_add(1, std::memory_order_relaxed);
         drawing = true;
         void* font = fontContext == context && currentFont ? currentFont : lastFont.load(std::memory_order_relaxed);
         const auto count = callbackCount.load(std::memory_order_acquire);
