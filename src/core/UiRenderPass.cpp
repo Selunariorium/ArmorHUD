@@ -1,4 +1,5 @@
 #include "UiRenderPass.hpp"
+#include "ScreenName.hpp"
 #include "core/memory/Hooks.hpp"
 #include <pl/Logger.hpp>
 #include <bedrocktools/memory/Signatures.hpp>
@@ -7,6 +8,7 @@
 #include <mutex>
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 
 namespace bedrocktools::core::uirender {
 namespace {
@@ -24,20 +26,50 @@ thread_local void* fontContext = nullptr;
 thread_local void* currentFont = nullptr;
 thread_local bool drawing = false;
 
+using ScreenRenderFn = void (*)(void*, void*);
+ScreenRenderFn screenRenderOriginal = nullptr;
+bedrocktools::hooks::Handle screenHook = nullptr;
+std::atomic<void*> lastFont{nullptr};
+std::atomic_bool blockedThisFrame{false};
+std::atomic_bool blockedLastFrame{false};
+
+// Screens that may be up while the player is simply playing.
+bool isGameplayScreen(const std::string& name) {
+    return name == "hud_screen" || name == "toast_screen" || name == "debug_screen";
+}
+
+void screenRender(void* view, void* context) {
+    static thread_local ScreenNameReader reader;
+    static thread_local std::unordered_set<std::string> seen;
+    const std::string name = reader.read(view);
+    if (!name.empty()) {
+        if (!isGameplayScreen(name)) blockedThisFrame.store(true, std::memory_order_relaxed);
+        if (seen.insert(name).second) {
+            pl::log::Logger::getOrCreate("ArmorHUD").info("Screen seen: {}", name);
+        }
+    }
+    if (screenRenderOriginal) screenRenderOriginal(view, context);
+}
+
+bool hudBlocked() {
+    return blockedThisFrame.load(std::memory_order_relaxed) || blockedLastFrame.load(std::memory_order_relaxed);
+}
+
 void drawText(void* context, void* font, const void* rect, std::string&& text,
               const void* color, float alpha, std::uint8_t alignment,
               const void* measure, const void* caret) {
     if (!drawing) {
         fontContext = context;
         currentFont = font;
+        if (font) lastFont.store(font, std::memory_order_relaxed);
     }
     if (drawTextOriginal) drawTextOriginal(context, font, rect, std::move(text), color, alpha, alignment, measure, caret);
 }
 
 void finish(void* context) {
-    if (!drawing && context) {
+    if (!drawing && context && !hudBlocked()) {
         drawing = true;
-        void* font = fontContext == context ? currentFont : nullptr;
+        void* font = fontContext == context && currentFont ? currentFont : lastFont.load(std::memory_order_relaxed);
         const auto count = callbackCount.load(std::memory_order_acquire);
         for (std::size_t index = 0; index < count; ++index) callbacks[index](context, font);
         drawing = false;
@@ -72,6 +104,14 @@ bool install() {
     }
     log.info("Render-hook diagnostic: finish hook installation succeeded");
 
+    const auto screen = bedrocktools::memory::resolve(
+        bedrocktools::memory::SignatureId::ScreenViewRender);
+    if (screen) {
+        screenHook = bedrocktools::hooks::install(reinterpret_cast<void*>(screen),
+            reinterpret_cast<void*>(screenRender), reinterpret_cast<void**>(&screenRenderOriginal));
+    }
+    if (!screenHook) log.error("ScreenView::render hook unavailable; HUD will not hide in menus");
+
     const auto text = bedrocktools::memory::resolve(
         bedrocktools::memory::SignatureId::MinecraftUIRenderContextDrawText);
     if (!text) {
@@ -88,6 +128,10 @@ bool install() {
     return true;
 }
 
+}
+
+void endFrame() {
+    blockedLastFrame.store(blockedThisFrame.exchange(false, std::memory_order_relaxed), std::memory_order_relaxed);
 }
 
 bool subscribe(Callback callback) {

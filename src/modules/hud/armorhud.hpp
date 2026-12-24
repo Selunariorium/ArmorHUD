@@ -21,7 +21,7 @@ public:
     void loadConfig(const nlohmann::json& j) override;
     void saveConfig(nlohmann::json& j) override;
 
-    void renderNative(void* context, void* client);
+    void renderNative(void* context, void* client, void* font);
 
 private:
     struct SlotConfig {
@@ -75,7 +75,6 @@ private:
 
     mutable std::mutex m_configMutex;
     mutable std::mutex m_labelMutex;
-    std::vector<Label> m_labels;
 
     bool m_helmet = true;
     bool m_helmetDurability = true;

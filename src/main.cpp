@@ -1,6 +1,7 @@
 #include "config/ConfigManager.hpp"
 #include "core/GameHooks.hpp"
 #include "core/Runtime.hpp"
+#include "core/UiRenderPass.hpp"
 #include "core/memory/Hooks.hpp"
 #include "launcher/ModuleMenu.hpp"
 #include "modules/ModuleRegistry.hpp"
@@ -82,6 +83,7 @@ private:
     static void onFrame() {
         auto& hud = instance().m_hud;
         if (hud.enabled) hud.onFrame();
+        bedrocktools::core::uirender::endFrame();
     }
 
     void install() {

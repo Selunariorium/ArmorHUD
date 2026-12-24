@@ -18,6 +18,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -328,6 +329,53 @@ void fillRectangle(void* context, float x, float y, float width, float height, c
     reinterpret_cast<Fn>(address)(context, RectangleArea{x, x + width, y, y + height}, color, color.a);
 }
 
+struct TextMeasureData {
+    float fontSize;
+    float linePadding;
+    bool renderShadow;
+    bool showColorSymbol;
+    bool hideHyphen;
+};
+
+struct CaretMeasureData {
+    int position;
+    bool shouldRender;
+};
+
+// Draws with the game's own font. y is the text baseline; all values are UI units.
+// align: 0 = starts at x, -1 = ends at x, -2 = centred on x.
+void drawGameText(void* context, void* font, float x, float y, float align, float size,
+                  std::uint32_t argb, const std::string& text) {
+    using bedrocktools::memory::SignatureId;
+    const auto draw = bedrocktools::memory::resolve(SignatureId::MinecraftUIRenderContextDrawText);
+    const auto measureLine = bedrocktools::memory::resolve(SignatureId::MinecraftUIRenderContextGetLineLength);
+    if (!context || !font || !draw || !measureLine) return;
+
+    const float scale = size / 8.0f;
+    using LengthFn = float (*)(void*, void*, const std::string&, float, bool);
+    const float width = reinterpret_cast<LengthFn>(measureLine)(context, font, text, scale, false);
+    if (align <= -1.5f) x -= width * 0.5f;
+    else if (align <= -0.5f) x -= width;
+
+    const float top = y - 7.0f * scale;
+    const RectangleArea rect{x, x + width + 2.0f, top, top + 10.0f * scale};
+    const auto channel = [argb](int shift) { return static_cast<float>((argb >> shift) & 0xFFu) / 255.0f; };
+    const Color color{channel(16), channel(8), channel(0), channel(24)};
+    const TextMeasureData measure{scale, 0.0f, true, false, false};
+    const CaretMeasureData caret{0, false};
+    using DrawFn = void (*)(void*, void*, const RectangleArea&, const std::string&, const Color&,
+                            std::uint8_t, float, const TextMeasureData&, const CaretMeasureData&);
+    reinterpret_cast<DrawFn>(draw)(context, font, rect, text, color, 0, color.a, measure, caret);
+}
+
+void flushGameText(void* context) {
+    const auto address = bedrocktools::memory::resolve(
+        bedrocktools::memory::SignatureId::MinecraftUIRenderContextFlushText);
+    if (!context || !address) return;
+    using Fn = void (*)(void*, float, std::optional<float>);
+    reinterpret_cast<Fn>(address)(context, 0.0f, std::nullopt);
+}
+
 // Green at full, yellow at half, red when nearly broken.
 Color durabilityColor(float ratio) {
     ratio = std::clamp(ratio, 0.0f, 1.0f);
@@ -536,7 +584,7 @@ std::uint32_t parseColor(const std::string& value) {
     return 0xFFFFFFFFu;
 }
 
-void renderPass(void* context, void*) {
+void renderPass(void* context, void* font) {
     if (!moduleInstance || !moduleInstance->enabled || !context) return;
     auto* client = bedrocktools::sdk::field<void*>(context, bedrocktools::sdk::offsets::MinecraftUIRenderContext::mClient);
     auto* activeClient = bedrocktools::core::gamehooks::clientInstance();
@@ -545,7 +593,7 @@ void renderPass(void* context, void*) {
         if (!renderPassMatchedLogged.exchange(true)) {
             log.info("Diagnostic: UI render callback reached and client matched");
         }
-        moduleInstance->renderNative(context, client);
+        moduleInstance->renderNative(context, client, font);
     } else if (!renderPassMismatchLogged.exchange(true)) {
         log.error("Diagnostic: UI render callback reached but client did not match (context client present={}, active client present={})",
                   client != nullptr, activeClient != nullptr);
@@ -790,8 +838,6 @@ ArmorHudModule::ConfigSnapshot ArmorHudModule::snapshotConfig() const {
 }
 
 void ArmorHudModule::clearRuntime() {
-    std::lock_guard lock(m_labelMutex);
-    m_labels.clear();
 }
 
 void ArmorHudModule::submitEditorElements(const ConfigSnapshot& config) {
@@ -820,7 +866,7 @@ void ArmorHudModule::submitEditorElements(const ConfigSnapshot& config) {
     pl::modmenu::submitHudEditorElements(moduleId, elements);
 }
 
-void ArmorHudModule::renderNative(void* context, void* client) {
+void ArmorHudModule::renderNative(void* context, void* client, void* font) {
     if (!context || !client || !baseActorRenderContextCtor || !itemRendererRenderGuiItemNew) {
         if (!renderSkipLogged.exchange(true)) {
             pl::log::Logger::getOrCreate("ArmorHUD").error(
@@ -1015,13 +1061,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         const float textSize = config.layout == LayoutFree ? config.durabilityTextSize
                                                            : config.layoutTextSize * toSurfaceY;
         auto addLabel = [&](float uiX, float uiY, float align, std::uint32_t color, std::string text) {
-            const float shadow = config.layout == LayoutFree ? 0.0f : 1.0f;
-            if (shadow > 0.0f) {
-                labels.push_back({(uiX + shadow - full.x0) * toSurfaceX, (uiY + shadow - full.y0) * toSurfaceY,
-                                  align, textSize, 0xC0000000u, text});
-            }
-            labels.push_back({(uiX - full.x0) * toSurfaceX, (uiY - full.y0) * toSurfaceY,
-                              align, textSize, color, std::move(text)});
+            labels.push_back({uiX, uiY, align, textSize / toSurfaceY, color, std::move(text)});
         };
 
         void* stack = stacks[p.slot];
@@ -1082,8 +1122,10 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     }
     if (filled) flushImages(context);
 
-    std::lock_guard lock(m_labelMutex);
-    m_labels = std::move(labels);
+    for (const Label& label : labels) {
+        drawGameText(context, font, label.x, label.y, label.align, label.size, label.color, label.text);
+    }
+    if (!labels.empty()) flushGameText(context);
 }
 
 void ArmorHudModule::onFrame() {
@@ -1091,23 +1133,6 @@ void ArmorHudModule::onFrame() {
 
     submitEditorElements(snapshotConfig());
 
-    std::vector<pl::modmenu::DrawCommand> commands;
-    {
-        std::lock_guard lock(m_labelMutex);
-        commands.reserve(m_labels.size());
-        for (const Label& label : m_labels) {
-            pl::modmenu::DrawCommand command;
-            command.type = pl::modmenu::DrawCommandType::Text;
-            command.x = label.x;
-            command.y = label.y;
-            command.w = label.align;
-            command.size = label.size;
-            command.color = label.color;
-            command.text = label.text;
-            commands.push_back(std::move(command));
-        }
-    }
-    pl::modmenu::submitDrawCommands(moduleId, commands);
 }
 
 void ArmorHudModule::loadConfig(const nlohmann::json& j) {
