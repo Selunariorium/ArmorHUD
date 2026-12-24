@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -362,9 +363,25 @@ void drawEmptyGlyph(void* context, std::size_t slot, float x, float y, float ico
 const std::string PackRoot = "textures/ui/dimz_armor_hud/";
 constexpr std::array<const char*, SlotCount> PackSlotNames{"head", "chest", "legs", "feet", "offhand", "mainhand"};
 
+// The game can hand back its magenta placeholder, not null, for a texture it cannot load.
+// Compare against a path that never exists so callers can fall back to vanilla or native drawing.
+bool isMissingTexture(void* context, const TexturePtr& texture) {
+    if (!texture.clientTexture) return true;
+    const TexturePtr probe = getTexture(context, ResourceLocation("textures/ui/armorhud_missing_probe"));
+    if (!probe.clientTexture) return false;
+    return texture.clientTexture == probe.clientTexture ||
+           std::memcmp(texture.getClientTexture().storage, probe.getClientTexture().storage,
+                       sizeof(ClientTexture::storage)) == 0;
+}
+
 bool drawPackImage(void* context, const std::string& name, const UiVec2& position, const UiVec2& size) {
     TexturePtr texture = getTexture(context, ResourceLocation(PackRoot + name));
-    if (!texture.clientTexture) return false;
+    const bool missing = isMissingTexture(context, texture);
+    static std::atomic_bool logged{false};
+    if (!logged.exchange(true)) {
+        pl::log::Logger::getOrCreate("ArmorHUD").info("Diagnostic: pack texture {} missing={}", name, missing);
+    }
+    if (missing) return false;
     drawImage(context, texture.getClientTexture(), position, size);
     return true;
 }
