@@ -605,6 +605,8 @@ void renderPass(void* context, void* font) {
 ArmorHudModule::ArmorHudModule()
     : Module("ArmorHUD", "Displays armor, offhand, and main-hand items with configurable durability information.") {
     moduleInstance = this;
+    masterEnabled = true;
+    enabled = true;
 }
 
 ArmorHudModule::~ArmorHudModule() {
@@ -1213,6 +1215,8 @@ void ArmorHudModule::loadConfig(const nlohmann::json& j) {
         m_mainhandRight = true;
         m_offhandRight = false;
     }
+    // Older builds saved the module as off by default; turn it on once.
+    if (j.value("m_uiVersion", 0) < 4) setMasterEnabled(true);
     if (j.contains("m_gridSize")) m_gridSize = std::clamp(j["m_gridSize"].get<float>(), 1.0f, 100.0f);
     if (j.contains("m_gridGap")) m_gridGap = std::clamp(j["m_gridGap"].get<float>(), 0.0f, 100.0f);
     if (j.contains("m_snapThreshold")) m_snapThreshold = std::clamp(j["m_snapThreshold"].get<float>(), 1.0f, 100.0f);
@@ -1262,7 +1266,7 @@ void ArmorHudModule::saveConfig(nlohmann::json& j) {
     j["m_mainhandSize"] = m_mainhandSize;
 
     j["m_hotbarBackground"] = m_hotbarBackground;
-    j["m_uiVersion"] = 3;
+    j["m_uiVersion"] = 4;
     j["m_showDamage"] = m_showDamage;
     j["m_showRemaining"] = m_showRemaining;
     j["m_showMaxDurability"] = m_showMaxDurability;

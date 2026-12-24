@@ -5,6 +5,7 @@
 #include <bedrocktools/memory/Signatures.hpp>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <cstdint>
 #include <string>
@@ -30,12 +31,31 @@ using ScreenRenderFn = void (*)(void*, void*);
 ScreenRenderFn screenRenderOriginal = nullptr;
 bedrocktools::hooks::Handle screenHook = nullptr;
 std::atomic<void*> lastFont{nullptr};
-std::atomic_bool blockedThisFrame{false};
-std::atomic_bool blockedLastFrame{false};
+// Time based: a missed frame tick can never leave the HUD hidden for good.
+std::atomic<std::int64_t> menuSeenAt{0};
+constexpr std::int64_t MenuHoldMs = 250;
 
-// Screens that may be up while the player is simply playing.
-bool isGameplayScreen(const std::string& name) {
-    return name == "hud_screen" || name == "toast_screen" || name == "debug_screen";
+std::int64_t nowMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// Only known menus hide the HUD. An unknown overlay must not hide it during play.
+bool isMenuScreen(const std::string& name) {
+    if (name == "hud_screen" || name == "in_game_play_screen" ||
+        name == "toast_screen" || name == "debug_screen") return false;
+    static constexpr const char* menus[] = {
+        "pause", "start", "play", "settings", "chat", "progress", "death", "bed",
+        "inventory", "chest", "shulker", "barrel", "furnace", "smoker", "crafting",
+        "crafter", "anvil", "enchant", "brewing", "beacon", "grindstone", "smithing",
+        "stonecutter", "loom", "cartography", "hopper", "dispenser", "dropper",
+        "horse", "trade", "command_block", "structure", "jigsaw", "sign", "book",
+        "npc", "form", "store", "skin", "achievement", "profile"
+    };
+    for (const char* menu : menus) {
+        if (name.find(menu) != std::string::npos) return true;
+    }
+    return false;
 }
 
 void screenRender(void* view, void* context) {
@@ -43,16 +63,18 @@ void screenRender(void* view, void* context) {
     static thread_local std::unordered_set<std::string> seen;
     const std::string name = reader.read(view);
     if (!name.empty()) {
-        if (!isGameplayScreen(name)) blockedThisFrame.store(true, std::memory_order_relaxed);
+        const bool menu = isMenuScreen(name);
+        if (menu) menuSeenAt.store(nowMs(), std::memory_order_relaxed);
         if (seen.insert(name).second) {
-            pl::log::Logger::getOrCreate("ArmorHUD").info("Screen seen: {}", name);
+            pl::log::Logger::getOrCreate("ArmorHUD").info("Screen seen: {} (hides HUD: {})", name, menu);
         }
     }
     if (screenRenderOriginal) screenRenderOriginal(view, context);
 }
 
 bool hudBlocked() {
-    return blockedThisFrame.load(std::memory_order_relaxed) || blockedLastFrame.load(std::memory_order_relaxed);
+    const auto seenAt = menuSeenAt.load(std::memory_order_relaxed);
+    return seenAt != 0 && nowMs() - seenAt < MenuHoldMs;
 }
 
 void drawText(void* context, void* font, const void* rect, std::string&& text,
@@ -128,10 +150,6 @@ bool install() {
     return true;
 }
 
-}
-
-void endFrame() {
-    blockedLastFrame.store(blockedThisFrame.exchange(false, std::memory_order_relaxed), std::memory_order_relaxed);
 }
 
 bool subscribe(Callback callback) {
