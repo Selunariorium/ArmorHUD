@@ -286,6 +286,24 @@ int getStackDamage(void* stack) {
     return std::max(0, static_cast<int>(damage));
 }
 
+// Enchantment list in the stack's user data; these are the keys the shulker preview upstream checks.
+bool isEnchanted(void* stack) {
+    if (!stack || !nbtTreeFind) return false;
+    void* compound = *reinterpret_cast<void**>(
+        static_cast<std::byte*>(stack) + bedrocktools::sdk::offsets::ShulkerPreview::ItemStackBaseUserData);
+    if (!compound) return false;
+    auto* bytes = static_cast<std::byte*>(compound);
+    void* treeRoot = bytes + bedrocktools::sdk::offsets::ShulkerPreview::CompoundTagTreeRoot;
+    void* treeEnd = bytes + bedrocktools::sdk::offsets::ShulkerPreview::CompoundTagTreeEnd;
+    auto has = [&](const char* name, std::size_t length) {
+        NbtTreeKey key{name, length};
+        void* node = nbtTreeFind(treeRoot, &key);
+        return node && node != treeEnd;
+    };
+    return has("ench", 4) || has("minecraft:enchantments", 22) ||
+           has("StoredEnchantments", 18) || has("minecraft:stored_enchantments", 29);
+}
+
 std::array<void*, SlotCount> getHudStacks(void* player) {
     std::array<void*, SlotCount> stacks{};
     stacks[5] = getCarriedItem(player);
@@ -349,7 +367,15 @@ void drawGameText(void* context, void* font, float x, float y, float align, floa
     using bedrocktools::memory::SignatureId;
     const auto draw = bedrocktools::memory::resolve(SignatureId::MinecraftUIRenderContextDrawText);
     const auto measureLine = bedrocktools::memory::resolve(SignatureId::MinecraftUIRenderContextGetLineLength);
-    if (!context || !font || !draw || !measureLine) return;
+    if (!context || !font || !draw || !measureLine) {
+        static std::atomic_bool logged{false};
+        if (!logged.exchange(true)) {
+            pl::log::Logger::getOrCreate("ArmorHUD").error(
+                "Text diagnostic: skipped; context={}, font={}, DrawText={}, GetLineLength={}",
+                context != nullptr, font != nullptr, draw != 0, measureLine != 0);
+        }
+        return;
+    }
 
     const float scale = size / 8.0f;
     using LengthFn = float (*)(void*, void*, const std::string&, float, bool);
@@ -972,10 +998,11 @@ void ArmorHudModule::renderNative(void* context, void* client, void* font) {
         if (capped) flushImages(context);
     }
 
-    auto renderIcon = [&](const Placed& p, float pass) {
+    auto renderIcon = [&](const Placed& p, float pass, bool glint = false) {
         void* stack = stacks[p.slot];
         const unsigned int frame = bedrocktools::core::itemAnimationFrame(getStackItem(stack), localPlayer, stack);
-        itemRendererRenderGuiItemNew(itemRenderer, baseActorRenderContext, stack, frame, 0, 0,
+        itemRendererRenderGuiItemNew(itemRenderer, baseActorRenderContext, stack, frame,
+                                     glint, glint ? 1u : 0u,
                                      p.x, p.y, 1.0f, pass, p.icon / VanillaItemSize);
     };
 
@@ -996,6 +1023,10 @@ void ArmorHudModule::renderNative(void* context, void* client, void* font) {
         if (!present[p.slot]) continue;
         renderIcon(p, 1.0f);
         renderedAny = true;
+    }
+    // The renderer draws the enchant glint only in this second call.
+    for (const Placed& p : placed) {
+        if (present[p.slot] && isEnchanted(stacks[p.slot])) renderIcon(p, 1.0f, true);
     }
     if (contextConstructed) destroyBaseActorRenderContext(baseActorRenderContext);
     if (renderedAny) flushImages(context);
@@ -1022,6 +1053,11 @@ void ArmorHudModule::renderNative(void* context, void* client, void* font) {
         if (config.stackCount && p.slot >= Offhand) {
             const unsigned int count = *reinterpret_cast<const std::uint8_t*>(
                 static_cast<const std::byte*>(stack) + bedrocktools::sdk::offsets::Inventory::ItemStackCount);
+            static std::atomic_uint loggedSlots{0};
+            if (count > 1 && !(loggedSlots.fetch_or(1u << p.slot) & (1u << p.slot))) {
+                pl::log::Logger::getOrCreate("ArmorHUD").info(
+                    "Count diagnostic: slot={}, count={}, font={}", p.slot, count, font != nullptr);
+            }
             if (count > 1 && count <= 99) {
                 // Vanilla count: full font size, right-aligned inside the icon.
                 labels.push_back({p.x + p.icon, p.y + p.icon + 0.75f * unit, -1.0f,
