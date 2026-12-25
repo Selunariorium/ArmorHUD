@@ -193,12 +193,11 @@ TexturePtr getTexture(void* context, const ResourceLocation& location) {
     return reinterpret_cast<Fn>(address)(context, location, false);
 }
 
-void drawImage(void* context, const ClientTexture& texture, const UiVec2& position, const UiVec2& size) {
+void drawImage(void* context, const ClientTexture& texture, const UiVec2& position, const UiVec2& size,
+               const UiVec2& uv = {0.0f, 0.0f}, const UiVec2& uvSize = {1.0f, 1.0f}) {
     const auto address = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftUIRenderContextDrawImage);
     if (!context || !address) return;
     using Fn = void (*)(void*, const ClientTexture&, const UiVec2&, const UiVec2&, const UiVec2&, const UiVec2&, bool);
-    static constexpr UiVec2 uv{0.0f, 0.0f};
-    static constexpr UiVec2 uvSize{1.0f, 1.0f};
     reinterpret_cast<Fn>(address)(
         context, texture, position, size, uv, uvSize, false);
 }
@@ -935,30 +934,40 @@ void ArmorHudModule::renderNative(void* context, void* client, void* font) {
         for (const Placed& p : placed) {
             if (!p.background || !hotbarTexture.clientTexture) continue;
             const float unit = p.icon / VanillaItemSize;
-            drawImage(context, hotbarTexture.getClientTexture(),
-                      {p.x - HotbarItemInsetX * unit, p.y - HotbarItemInsetY * unit},
-                      {HotbarCellWidth * unit, HotbarCellHeight * unit});
+            const float left = p.x - HotbarItemInsetX * unit;
+            const float top = p.y - HotbarItemInsetY * unit;
+            // Draws a texel rectangle of the 20x22 hotbar cell.
+            auto piece = [&](float u, float v, float width, float height) {
+                drawImage(context, hotbarTexture.getClientTexture(),
+                          {left + u * unit, top + v * unit}, {width * unit, height * unit},
+                          {u / HotbarCellWidth, v / HotbarCellHeight},
+                          {width / HotbarCellWidth, height / HotbarCellHeight});
+            };
+            // Panel ends skip the outermost texel of rows 0 and 21, which rounds the corner.
+            const float from = p.capLeft ? 1.0f : 0.0f;
+            const float to = HotbarCellWidth - (p.capRight ? 1.0f : 0.0f);
+            piece(from, 0.0f, to - from, HotbarCellHeight);
+            if (p.capLeft) piece(0.0f, 1.0f, 1.0f, HotbarCellHeight - 2.0f);
+            if (p.capRight) piece(HotbarCellWidth - 1.0f, 1.0f, 1.0f, HotbarCellHeight - 2.0f);
             renderedBackground = true;
         }
         if (renderedBackground) flushImages(context);
 
-        TexturePtr startCap = getTexture(context, ResourceLocation("textures/ui/hotbar_start_cap"));
-        TexturePtr endCap = getTexture(context, ResourceLocation("textures/ui/hotbar_end_cap"));
+        // Black outline at both ends of a panel: the side edge and the two inner corner texels.
+        const Color outline{0.0f, 0.0f, 0.0f, 1.0f};
         bool capped = false;
-        auto drawCap = [&](const TexturePtr& texture, float x, float y, float unit) {
-            if (texture.clientTexture) {
-                drawImage(context, texture.getClientTexture(), {x, y}, {unit, HotbarCellHeight * unit});
-            } else {
-                fillRectangle(context, x, y, unit, HotbarCellHeight * unit, {0.0f, 0.0f, 0.0f, 1.0f});
-            }
-            capped = true;
-        };
         for (const Placed& p : placed) {
             const float unit = p.icon / VanillaItemSize;
             const float top = p.y - HotbarItemInsetY * unit;
             const float left = p.x - HotbarItemInsetX * unit;
-            if (p.capLeft) drawCap(startCap, left - unit, top, unit);
-            if (p.capRight) drawCap(endCap, left + HotbarCellWidth * unit, top, unit);
+            auto endCap = [&](float edgeX, float cornerX) {
+                fillRectangle(context, edgeX, top + 2.0f * unit, unit, (HotbarCellHeight - 4.0f) * unit, outline);
+                fillRectangle(context, cornerX, top + unit, unit, unit, outline);
+                fillRectangle(context, cornerX, top + (HotbarCellHeight - 2.0f) * unit, unit, unit, outline);
+                capped = true;
+            };
+            if (p.capLeft) endCap(left - unit, left);
+            if (p.capRight) endCap(left + HotbarCellWidth * unit, left + (HotbarCellWidth - 1.0f) * unit);
         }
         if (capped) flushImages(context);
     }
