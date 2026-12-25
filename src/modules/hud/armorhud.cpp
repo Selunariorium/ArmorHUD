@@ -975,27 +975,24 @@ void ArmorHudModule::renderNative(void* context, void* client, void* font) {
             piece(from, 0.0f, to - from, HotbarCellHeight);
             if (p.capLeft) piece(0.0f, 1.0f, 1.0f, HotbarCellHeight - 2.0f);
             if (p.capRight) piece(HotbarCellWidth - 1.0f, 1.0f, 1.0f, HotbarCellHeight - 2.0f);
+            // The outline uses the same image path as the cell, so both snap to the same pixels.
+            // It stretches the middle of a black texel from row 0 to avoid sampling its neighbours.
+            auto black = [&](float u, float v, float height) {
+                drawImage(context, hotbarTexture.getClientTexture(),
+                          {left + u * unit, top + v * unit}, {unit, height * unit},
+                          {5.25f / HotbarCellWidth, 0.25f / HotbarCellHeight},
+                          {0.5f / HotbarCellWidth, 0.5f / HotbarCellHeight});
+            };
+            auto endCap = [&](float edgeU, float cornerU) {
+                black(edgeU, 2.0f, HotbarCellHeight - 4.0f);
+                black(cornerU, 1.0f, 1.0f);
+                black(cornerU, HotbarCellHeight - 2.0f, 1.0f);
+            };
+            if (p.capLeft) endCap(-1.0f, 0.0f);
+            if (p.capRight) endCap(HotbarCellWidth, HotbarCellWidth - 1.0f);
             renderedBackground = true;
         }
         if (renderedBackground) flushImages(context);
-
-        // Black outline at both ends of a panel: the side edge and the two inner corner texels.
-        const Color outline{0.0f, 0.0f, 0.0f, 1.0f};
-        bool capped = false;
-        for (const Placed& p : placed) {
-            const float unit = p.icon / VanillaItemSize;
-            const float top = p.y - HotbarItemInsetY * unit;
-            const float left = p.x - HotbarItemInsetX * unit;
-            auto endCap = [&](float edgeX, float cornerX) {
-                fillRectangle(context, edgeX, top + 2.0f * unit, unit, (HotbarCellHeight - 4.0f) * unit, outline);
-                fillRectangle(context, cornerX, top + unit, unit, unit, outline);
-                fillRectangle(context, cornerX, top + (HotbarCellHeight - 2.0f) * unit, unit, unit, outline);
-                capped = true;
-            };
-            if (p.capLeft) endCap(left - unit, left);
-            if (p.capRight) endCap(left + HotbarCellWidth * unit, left + (HotbarCellWidth - 1.0f) * unit);
-        }
-        if (capped) flushImages(context);
     }
 
     auto renderIcon = [&](const Placed& p, float pass, bool glint = false) {
